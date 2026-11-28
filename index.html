@@ -234,19 +234,28 @@
             <div class="dropzone" id="audioDropzone" tabindex="0" role="button" aria-label="Choose or drop a voice note">
               <div class="ic-wrap"><svg class="ic ic-lg"><use href="#i-mic"/></svg></div>
               <strong>Drop a voice note here, or click to choose</strong>
-              <p class="sub">MP3, WAV, M4A, OGG, or WebM (up to 12 MB). Supports English, Hindi, Hinglish, Kannada, and Kanglish.</p>
+              <p class="sub">MP3, WAV, M4A, OGG, AAC, FLAC, or WebM (up to 12 MB). Supports English, Hindi, Hinglish, Kannada, and Kanglish.</p>
             </div>
-            <input type="file" id="audioFile" accept="audio/*" hidden>
-            <div class="btn-row" style="margin-top:14px">
+            <input type="file" id="audioFile" accept="audio/*,.mp3,.wav,.m4a,.ogg,.webm,.aac,.flac,.opus" hidden>
+            <div class="btn-row" style="margin-top:14px;align-items:center">
               <button class="btn btn-secondary btn-sm" id="btnRecord" type="button"><svg class="ic ic-sm"><use href="#i-mic"/></svg>Record voice note</button>
+              <select class="input" id="voiceLang" aria-label="Spoken language for live mic dictation" style="width:auto;min-width:140px;padding:7px 10px;font-size:0.85rem">
+                <option value="en-IN">English / Hinglish (IN)</option>
+                <option value="hi-IN">Hindi (hi-IN)</option>
+                <option value="kn-IN">Kannada (kn-IN)</option>
+              </select>
               <span class="small muted" id="recordStatus"></span>
+            </div>
+            <div class="note info" id="liveDictationNote" style="margin-top:12px" hidden>
+              <svg class="ic ic-sm"><use href="#i-mic"/></svg>
+              <span id="liveDictationText">Listening… speak clearly into your microphone.</span>
             </div>
             <div id="audioPreviewBox" hidden style="margin-top:14px">
               <div class="preview" style="align-items:center">
                 <div class="meta">
                   <div class="name" id="audioName">Voice note</div>
                   <div class="muted small" id="audioSize"></div>
-                  <audio id="audioPlayer" controls style="width:100%;margin-top:8px;height:36px"></audio>
+                  <audio id="audioPlayer" controls preload="metadata" style="width:100%;margin-top:8px;height:36px"></audio>
                   <div class="btn-row" style="margin-top:10px">
                     <button class="btn btn-primary btn-sm" id="btnTranscribe" type="button">Transcribe &amp; analyze</button>
                     <button class="btn btn-ghost btn-sm" id="btnClearAudio" type="button">Remove</button>

@@ -5,7 +5,7 @@ import multer from "multer";
 
 import { analyze } from "./src/analyzer.js";
 import * as auth from "./src/auth.js";
-import { transcribeAudio } from "./src/audio.js";
+import { normalizeAudioMime, transcribeAudio } from "./src/audio.js";
 import { extractIdentifiers, imageHash, readText } from "./src/ocr_utils.js";
 import { buildReport } from "./src/report.js";
 import * as vault from "./src/vault.js";
@@ -214,21 +214,31 @@ app.post("/analyze-audio", (req, res) => {
       return res.status(400).json({ detail: "Could not read this audio file." });
     }
     const file = req.file;
-    if (!file || !(file.mimetype || "").startsWith("audio/")) {
+    const normalizedMime = file ? normalizeAudioMime(file.mimetype, file.originalname) : null;
+    if (!file || !normalizedMime) {
       return res.status(400).json({
-        detail: "Please upload an audio file (MP3, WAV, M4A, OGG, or WebM).",
+        detail: "Please upload an audio file (MP3, WAV, M4A, OGG, AAC, FLAC, or WebM).",
       });
     }
     const data = file.buffer;
+    if (!data || data.length === 0) {
+      return res.status(400).json({
+        detail: "This audio file is empty. Please record or upload a valid voice note.",
+      });
+    }
     const sha = imageHash(data);
 
     let transcript = "";
     try {
-      transcript = await transcribeAudio(data, file.mimetype);
+      transcript = await transcribeAudio(data, normalizedMime, file.originalname);
     } catch (aiErr: unknown) {
       const msg =
         aiErr instanceof Error ? aiErr.message : "Voice transcription failed.";
-      const status = msg.includes("GEMINI_API_KEY") ? 503 : 502;
+      const status =
+        msg.includes("GEMINI_API_KEY") ? 503
+        : msg.includes("quota") || msg.includes("429") ? 429
+        : msg.includes("could not be decoded") || msg.includes("empty") ? 400
+        : 502;
       return res.status(status).json({ detail: msg });
     }
 

@@ -80,7 +80,11 @@ var state = {
   impact: null,
   disguised: false,
   recorder: null,
-  recordChunks: []
+  recordChunks: [],
+  recordTimer: null,
+  recordStartedAt: 0,
+  speechRec: null,
+  speechFinal: ""
 };
 
 function authHeaders(extra) {
@@ -509,29 +513,134 @@ function clearImage() {
   renderResult();
 }
 
-function setAudioFile(f) {
+async function computeFileSha256(file) {
+  try {
+    if (!window.crypto || !window.crypto.subtle || !file || typeof file.arrayBuffer !== "function") return "";
+    var buf = await file.arrayBuffer();
+    var digest = await window.crypto.subtle.digest("SHA-256", buf);
+    return Array.from(new Uint8Array(digest)).map(function (b) {
+      return b.toString(16).padStart(2, "0");
+    }).join("");
+  } catch (e) {
+    return "";
+  }
+}
+
+function pickRecorderFormat() {
+  var candidates = [
+    { mime: "audio/webm;codecs=opus", clean: "audio/webm", ext: "webm" },
+    { mime: "audio/webm", clean: "audio/webm", ext: "webm" },
+    { mime: "audio/mp4;codecs=mp4a.40.2", clean: "audio/mp4", ext: "m4a" },
+    { mime: "audio/mp4", clean: "audio/mp4", ext: "m4a" },
+    { mime: "audio/ogg;codecs=opus", clean: "audio/ogg", ext: "ogg" },
+    { mime: "audio/ogg", clean: "audio/ogg", ext: "ogg" }
+  ];
+  if (typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function") {
+    for (var i = 0; i < candidates.length; i++) {
+      if (MediaRecorder.isTypeSupported(candidates[i].mime)) return candidates[i];
+    }
+  }
+  return { mime: "", clean: "audio/webm", ext: "webm" };
+}
+
+function stopLiveSpeech() {
+  if (state.speechRec) {
+    try { state.speechRec.onresult = null; state.speechRec.onerror = null; state.speechRec.onend = null; state.speechRec.stop(); } catch (e) {}
+    state.speechRec = null;
+  }
+  if ($("#liveDictationNote")) $("#liveDictationNote").hidden = true;
+}
+
+function stopRecordingTimer() {
+  if (state.recordTimer) {
+    clearInterval(state.recordTimer);
+    state.recordTimer = null;
+  }
+}
+
+function fmtRecTime(ms) {
+  var s = Math.max(0, Math.floor(ms / 1000));
+  var m = Math.floor(s / 60);
+  var r = s % 60;
+  return m + ":" + (r < 10 ? "0" : "") + r;
+}
+
+function setAudioFile(f, opts) {
   if (!f) return;
-  if (!/^audio\//.test(f.type) && !/\.(mp3|wav|m4a|ogg|webm)$/i.test(f.name || "")) {
-    toast("Please choose an audio file (MP3, WAV, M4A, OGG, or WebM).", "error"); return;
+  opts = opts || {};
+  var rawType = (f.type || "").split(";")[0].trim().toLowerCase();
+  var isAudioType = /^(audio\/|video\/webm|application\/ogg)/.test(rawType);
+  var isAudioExt = /\.(mp3|wav|m4a|ogg|webm|aac|flac|opus)$/i.test(f.name || "");
+  if (!isAudioType && !isAudioExt) {
+    toast("Please choose an audio file (MP3, WAV, M4A, OGG, AAC, FLAC, or WebM).", "error"); return;
+  }
+  if (f.size === 0) {
+    toast("This audio file is empty. Please record or upload a valid voice note.", "error"); return;
   }
   if (f.size > MAX_AUDIO_BYTES) { toast("Audio is " + fmtSize(f.size) + ". Max limit is 12 MB.", "error"); return; }
-  state.audioFile = f; state.audio = null; state.image = null;
+
+  state.audioFile = f;
+  state.image = null;
+  state.file = null;
+  var currentFile = f;
+  state.audio = { sha: "", identifiers: {}, links: [] };
+  computeFileSha256(f).then(function (sha) {
+    if (state.audioFile === currentFile && state.audio && !state.audio.sha && sha) {
+      state.audio.sha = sha;
+    }
+  });
+
   var player = $("#audioPlayer");
+  try { player.pause(); } catch (e) {}
   if (player.dataset.url) URL.revokeObjectURL(player.dataset.url);
   var url = URL.createObjectURL(f);
-  player.src = url; player.dataset.url = url;
+  player.src = url;
+  player.dataset.url = url;
+  try { player.load(); } catch (e) {}
+
   $("#audioName").textContent = f.name || "Recorded voice note";
   $("#audioSize").textContent = fmtSize(f.size);
   $("#audioPreviewBox").hidden = false;
   $("#audioDropzone").hidden = true;
+  if (!opts.keepMsg && state.analysis && !state.analysis.fromAudio) {
+    state.analysis = null;
+    $("#btnSave").disabled = true;
+    renderResult();
+  }
   setMode("audio");
 }
+
 function clearAudio() {
+  if (state.recorder && state.recorder.state === "recording") {
+    try { state.recorder.onstop = null; state.recorder.stop(); } catch (e) {}
+    if (state.recorder.stream) {
+      state.recorder.stream.getTracks().forEach(function (t) { t.stop(); });
+    }
+    state.recorder = null;
+  }
+  stopLiveSpeech();
+  stopRecordingTimer();
+  if ($("#btnRecord")) $("#btnRecord").innerHTML = ic("mic", "ic-sm") + "Record voice note";
+  if ($("#recordStatus")) $("#recordStatus").textContent = "";
+
+  var player = $("#audioPlayer");
+  if (player) {
+    try { player.pause(); } catch (e) {}
+    if (player.dataset.url) {
+      URL.revokeObjectURL(player.dataset.url);
+      delete player.dataset.url;
+    }
+    player.removeAttribute("src");
+    try { player.load(); } catch (e) {}
+  }
+
   state.audioFile = null; state.audio = null;
-  $("#audioFile").value = "";
-  $("#audioPreviewBox").hidden = true; $("#audioDropzone").hidden = false;
-  $("#ocrNote").hidden = true;
+  if ($("#audioFile")) $("#audioFile").value = "";
+  if ($("#audioPreviewBox")) $("#audioPreviewBox").hidden = true;
+  if ($("#audioDropzone")) $("#audioDropzone").hidden = false;
+  if ($("#ocrNote")) $("#ocrNote").hidden = true;
   if (state.analysis && state.analysis.fromAudio) { state.analysis = null; }
+  if ($("#btnSave")) $("#btnSave").disabled = true;
   renderResult();
 }
 
@@ -544,12 +653,13 @@ function wireDrop(el, onFile) {
 wireDrop($("#dropzone"), setFile);
 $("#dropzone").onclick = function () { $("#file").click(); };
 $("#dropzone").onkeydown = function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("#file").click(); } };
-$("#file").onchange = function () { setFile(this.files[0]); };
+$("#file").onchange = function () { setFile(this.files[0]); this.value = ""; };
 $("#btnClear").onclick = clearImage;
 
 wireDrop($("#audioDropzone"), setAudioFile);
 $("#audioDropzone").onclick = function () { $("#audioFile").click(); };
-$("#audioFile").onchange = function () { setAudioFile(this.files[0]); };
+$("#audioDropzone").onkeydown = function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("#audioFile").click(); } };
+$("#audioFile").onchange = function () { setAudioFile(this.files[0]); this.value = ""; };
 $("#btnClearAudio").onclick = clearAudio;
 
 wireDrop($("#overviewDrop"), function (f) { state.pendingFile = f; location.hash = "#/scan"; });
@@ -566,36 +676,135 @@ $("#msg").addEventListener("input", function () {
   if (state.analysis) { state.analysisStale = true; $("#btnSave").disabled = true; renderResult(); }
 });
 
-/* Browser voice recording */
+/* Browser voice recording + optional live SpeechRecognition dictation */
 $("#btnRecord").onclick = async function () {
   var btn = this;
   if (state.recorder && state.recorder.state === "recording") {
+    stopLiveSpeech();
+    stopRecordingTimer();
+    try { if (typeof state.recorder.requestData === "function") state.recorder.requestData(); } catch (e) {}
     state.recorder.stop();
     btn.innerHTML = ic("mic", "ic-sm") + "Record voice note";
-    $("#recordStatus").textContent = "Recording stopped.";
+    $("#recordStatus").textContent = "Finishing recording…";
     return;
   }
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
     toast("Microphone recording is not supported in this browser. Upload an audio file instead.", "warn");
     return;
   }
   try {
-    var stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    var stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch (cErr) {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    }
+
+    var fmt = pickRecorderFormat();
     state.recordChunks = [];
-    var mr = new MediaRecorder(stream);
+    state.speechFinal = "";
+    var mrOptions = fmt.mime ? { mimeType: fmt.mime } : undefined;
+    var mr = mrOptions ? new MediaRecorder(stream, mrOptions) : new MediaRecorder(stream);
     state.recorder = mr;
-    mr.ondataavailable = function (ev) { if (ev.data.size > 0) state.recordChunks.push(ev.data); };
+
+    // Optional real-time browser speech capture while recording
+    var SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SpeechRec) {
+      try {
+        var rec = new SpeechRec();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = ($("#voiceLang") && $("#voiceLang").value) || "en-IN";
+        rec.onresult = function (event) {
+          var finalPart = "";
+          var interimPart = "";
+          for (var i = 0; i < event.results.length; i++) {
+            var resItem = event.results[i];
+            if (resItem.isFinal) finalPart += (finalPart ? " " : "") + resItem[0].transcript;
+            else interimPart += (interimPart ? " " : "") + resItem[0].transcript;
+          }
+          state.speechFinal = finalPart.trim();
+          var combined = (state.speechFinal + (interimPart ? " " + interimPart.trim() : "")).trim();
+          if (combined) {
+            $("#msg").value = combined;
+            $("#textWrap").hidden = false;
+            $("#ocrNote").hidden = false;
+            if ($("#liveDictationText")) $("#liveDictationText").textContent = "Live transcript: " + combined;
+          }
+        };
+        rec.onerror = function () {
+          // Non-fatal: MediaRecorder still captures audio cleanly for server transcription.
+        };
+        rec.onend = function () {
+          if (state.recorder && state.recorder.state === "recording" && state.speechRec === rec) {
+            try { rec.start(); } catch (e) {}
+          }
+        };
+        rec.start();
+        state.speechRec = rec;
+        if ($("#liveDictationNote")) {
+          $("#liveDictationNote").hidden = false;
+          $("#liveDictationText").textContent = "Listening (" + rec.lang + ")… speak clearly into your microphone.";
+        }
+      } catch (srErr) {
+        state.speechRec = null;
+      }
+    }
+
+    mr.ondataavailable = function (ev) { if (ev.data && ev.data.size > 0) state.recordChunks.push(ev.data); };
     mr.onstop = function () {
+      stopLiveSpeech();
+      stopRecordingTimer();
       stream.getTracks().forEach(function (t) { t.stop(); });
-      var blob = new Blob(state.recordChunks, { type: mr.mimeType || "audio/webm" });
-      var file = new File([blob], "voice_note_" + Date.now() + ".webm", { type: blob.type });
-      setAudioFile(file);
+      state.recorder = null;
+
+      var rawMime = (mr.mimeType || fmt.clean || "audio/webm").split(";")[0].trim().toLowerCase();
+      if (rawMime === "video/webm") rawMime = "audio/webm";
+      var ext = rawMime.indexOf("mp4") >= 0 ? "m4a" : rawMime.indexOf("ogg") >= 0 ? "ogg" : (fmt.ext || "webm");
+
+      var blob = new Blob(state.recordChunks, { type: rawMime || "audio/webm" });
+      if (!blob.size) {
+        $("#recordStatus").textContent = "";
+        toast("No audio was captured. Please check your microphone and try recording again.", "warn");
+        return;
+      }
+
+      var file = new File([blob], "voice_note_" + Date.now() + "." + ext, { type: blob.type });
+      var hasLiveTranscript = Boolean(state.speechFinal || $("#msg").value.trim());
+      setAudioFile(file, { keepMsg: hasLiveTranscript });
+      if (hasLiveTranscript) {
+        $("#textWrap").hidden = false;
+        $("#ocrNote").hidden = false;
+        $("#recordStatus").textContent = "Recorded with live transcript. Click Analyze message or Transcribe & analyze.";
+        toast("Voice note recorded. Review the transcript and click Analyze message.", "success");
+      } else {
+        $("#recordStatus").textContent = "Recording ready (" + fmtSize(file.size) + "). Click Transcribe & analyze.";
+        toast("Voice note recorded. Click Transcribe & analyze.", "success");
+      }
     };
-    mr.start();
+
+    mr.start(250);
+    state.recordStartedAt = Date.now();
     btn.innerHTML = '<span class="spinner"></span>Stop recording';
-    $("#recordStatus").textContent = "Recording… click again to finish.";
+    $("#recordStatus").textContent = "Recording 0:00… click Stop recording to finish.";
+    stopRecordingTimer();
+    state.recordTimer = setInterval(function () {
+      if (!state.recorder || state.recorder.state !== "recording") { stopRecordingTimer(); return; }
+      $("#recordStatus").textContent = "Recording " + fmtRecTime(Date.now() - state.recordStartedAt) + "… click Stop recording to finish.";
+    }, 500);
   } catch (e) {
-    toast("Could not access microphone: " + e.message, "error");
+    stopLiveSpeech();
+    stopRecordingTimer();
+    var msg = "Could not access microphone.";
+    if (e && (e.name === "NotAllowedError" || e.name === "PermissionDeniedError")) {
+      msg = "Microphone permission was denied. Allow microphone access in browser settings or upload an audio file instead.";
+    } else if (e && (e.name === "NotFoundError" || e.name === "DevicesNotFoundError")) {
+      msg = "No microphone was found on this device. Upload an audio file instead.";
+    } else if (e && e.message) {
+      msg = "Could not access microphone: " + e.message;
+    }
+    $("#recordStatus").textContent = "";
+    toast(msg, "error");
   }
 };
 
@@ -650,17 +859,17 @@ $("#btnTranscribe").onclick = async function () {
     }
     var r = await res.json();
     state.audio = { sha: r.audio_sha256, identifiers: r.identifiers || {}, links: r.identifier_links || [] };
-    $("#msg").value = r.text || "";
-    $("#textWrap").hidden = false;
-    $("#ocrNote").hidden = !r.text;
-    if (!r.text) {
-      state.analysis = { error: "No speech was detected in this audio clip." };
-    } else {
+    if (r.text) {
+      $("#msg").value = r.text;
+      $("#textWrap").hidden = false;
+      $("#ocrNote").hidden = false;
       state.analysis = Object.assign({ fromAudio: true }, r.analysis);
       state.analysisStale = false;
       $("#btnSave").disabled = false;
       toast("Voice note transcribed and analyzed.", "success");
       notifyRepeatedLinks(r.identifier_links);
+    } else {
+      state.analysis = { error: "No speech was detected in this audio clip." };
     }
   } catch (e) {
     state.analysis = { error: e.message };
@@ -886,10 +1095,10 @@ function renderResult(loading) {
     };
   }
   if ($("#btnEmgAlert")) {
-    $("#btnEmgAlert").onclick = function () { triggerTrustedAlert((state.image && state.image.sha) || state.latestHash || "", sev, this); };
+    $("#btnEmgAlert").onclick = function () { triggerTrustedAlert((state.image && state.image.sha) || (state.audio && state.audio.sha) || state.latestHash || "", sev, this); };
   }
   if ($("#btnResAlert")) {
-    $("#btnResAlert").onclick = function () { triggerTrustedAlert((state.image && state.image.sha) || state.latestHash || "", sev, this); };
+    $("#btnResAlert").onclick = function () { triggerTrustedAlert((state.image && state.image.sha) || (state.audio && state.audio.sha) || state.latestHash || "", sev, this); };
   }
   if ($("#btnEmgNcii")) {
     $("#btnEmgNcii").onclick = function () {
